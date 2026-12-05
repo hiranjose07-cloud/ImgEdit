@@ -5,34 +5,62 @@ import type { IHomePageProps } from './IHomePageProps';
 const css = styles as unknown as Record<string, string>;
 
 const learningSiteUrl = 'https://sites.ey.com/sites/MENALearningHub';
-const careerStageApi = `${learningSiteUrl}/_api/web/lists/getByTitle('CareerStageLearning')/items?$select=*&$orderby=LSlNo asc`;
-const featuredLearningApi = `${learningSiteUrl}/_api/web/lists/getByTitle('FeaturedLearning')/items?$select=*&$orderby=FSlNo asc`;
+const learningApi = `${learningSiteUrl}/_api/web/lists/getByTitle('MENATAXLearnings')/items?$select=*`;
 
-interface ISharePointLinkField { Url?: string; url?: string; Description?: string; }
-interface ISharePointChoiceField { Value?: string; value?: string; }
-interface ISharePointRow { Id?: number; Rank?: string | ISharePointChoiceField; LearningThumbnail?: string | ISharePointLinkField; LearningTitle?: string; LearningDescription?: string; LearningLink?: string | ISharePointLinkField; LSlNo?: string; FeaturedLearningName?: string; FeaturedLearningLink?: string | ISharePointLinkField; FeaturedLearningDate?: string; FeaturedLearningCategory?: string; FeaturedLearningLocation?: string; FSlNo?: string; }
-interface ILearningCourse { id: string; title: string; description: string; thumbnail: string; link: string; }
-interface ICareerStage { name: string; courses: ILearningCourse[]; }
-interface IFeaturedLearning { id: string; name: string; link: string; date?: Date; category: string; location: string; }
+interface ISharePointRow { Id?: number; [field: string]: unknown; }
 interface IListResponse<T> { value?: T[]; d?: { results?: T[] }; }
+interface ILearningCourse {
+  id: string;
+  title: string;
+  description: string;
+  thumbnail: string;
+  link: string;
+  mode: string;
+  hours: string;
+  facilitator: string;
+  category: string;
+  serviceLine: string;
+  audience: string[];
+  date?: Date;
+}
+interface ICareerStage { name: string; courses: ILearningCourse[]; }
+interface IFeaturedLearning extends ILearningCourse { name: string; }
+
+const careerAudienceOrder = ['Associate', 'Senior Associate', 'Supervising Associate', 'Assistant Director', 'Associate Director'];
 
 function readListItems<T>(payload: IListResponse<T>): T[] {
   return payload.value || (payload.d && payload.d.results) || [];
 }
 
-function readText(value: string | ISharePointChoiceField | undefined): string {
-  if (typeof value === 'string') return value;
-  return value ? value.Value || value.value || '' : '';
+function readField(row: ISharePointRow, name: string): unknown {
+  const normalize = (fieldName: string): string => fieldName.toLowerCase().replace(/_x[0-9a-f]{4}_/g, '').replace(/[^a-z0-9]/g, '');
+  const target = normalize(name);
+  const key = Object.keys(row).filter((fieldName) => normalize(fieldName) === target)[0];
+  return key ? row[key] : undefined;
 }
 
-function readLink(value: string | ISharePointLinkField | undefined): string {
-  if (typeof value === 'string') return value;
-  return value ? value.Url || value.url || '' : '';
+function readText(value: unknown): string {
+  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  if (!value || typeof value !== 'object') return '';
+  const field = value as { Value?: unknown; value?: unknown; Url?: unknown; url?: unknown; Description?: unknown };
+  return readText(field.Value || field.value || field.Url || field.url || field.Description);
 }
 
-function readSortNumber(value: string | undefined): number {
-  const parsed = Number(value);
-  return isNaN(parsed) ? 999999999 : parsed;
+function readChoiceValues(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(readText).filter((item) => item.length > 0);
+  if (value && typeof value === 'object' && 'results' in value) {
+    const results = (value as { results?: unknown }).results;
+    return Array.isArray(results) ? results.map(readText).filter((item) => item.length > 0) : [];
+  }
+  const text = readText(value);
+  return text ? [text] : [];
+}
+
+function readLink(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object') return '';
+  const field = value as { Url?: unknown; url?: unknown };
+  return readText(field.Url || field.url);
 }
 
 function formatFeaturedDate(date?: Date): { month: string; day: string } {
@@ -119,55 +147,79 @@ export default class HomePage extends React.Component<IHomePageProps, IHomePageS
   }
 
   public componentDidMount(): void {
-    this.loadCareerStages();
-    this.loadFeaturedLearning();
+    this.loadLearnings();
   }
 
-  private loadList = <T extends ISharePointRow>(url: string): Promise<T[]> => {
-    return this.props.spHttpClient.get(url, SPHttpClient.configurations.v1, {
+  private loadList = (): Promise<ISharePointRow[]> => {
+    return this.props.spHttpClient.get(learningApi, SPHttpClient.configurations.v1, {
       headers: { Accept: 'application/json;odata=nometadata' }
     }).then((response) => {
       if (!response.ok) throw new Error(`SharePoint request failed: ${response.status}`);
-      return response.json() as Promise<IListResponse<T>>;
+      return response.json() as Promise<IListResponse<ISharePointRow>>;
     }).then(readListItems);
   };
 
-  private loadCareerStages = (): void => {
-    this.loadList<ISharePointRow>(careerStageApi).then((rows) => {
-      const sortedRows = rows.slice().sort((left, right) => readSortNumber(left.LSlNo) - readSortNumber(right.LSlNo));
-      const stageMap: { [rank: string]: ICareerStage } = {};
-      sortedRows.forEach((row) => {
-        const rank = readText(row.Rank).trim();
-        const title = row.LearningTitle || '';
-        if (!rank || !title) return;
-        if (!stageMap[rank]) stageMap[rank] = { name: rank, courses: [] };
-        stageMap[rank].courses.push({
-          id: String(row.Id || row.LSlNo || `${rank}-${title}`),
+  private loadLearnings = (): void => {
+    this.loadList().then((rows) => {
+      const learnings = rows.map((row, index): ILearningCourse => {
+        const title = readText(readField(row, 'LearningTitle'));
+        const rawDate = readText(readField(row, 'Date'));
+        const parsedDate = rawDate ? new Date(rawDate) : undefined;
+        const audienceValue = readField(row, 'Audience');
+        return {
+          id: String(row.Id || index),
           title,
-          description: row.LearningDescription || '',
-          thumbnail: readLink(row.LearningThumbnail),
-          link: readLink(row.LearningLink)
+          description: readText(readField(row, 'CourseBrief')),
+          thumbnail: readLink(readField(row, 'LearningThumbnail')),
+          link: readLink(readField(row, 'LearningLink')),
+          mode: readText(readField(row, 'LearningMode')),
+          hours: readText(readField(row, 'LearningHours')),
+          facilitator: readText(readField(row, 'Facilitator')),
+          category: readText(readField(row, 'Category')),
+          serviceLine: readText(readField(row, 'ServiceLine')),
+          audience: readChoiceValues(audienceValue),
+          date: parsedDate && !isNaN(parsedDate.getTime()) ? parsedDate : undefined
+        };
+      }).filter((item) => item.title);
+      learnings.sort((left, right) => {
+        if (!left.date) return right.date ? 1 : left.title.localeCompare(right.title);
+        if (!right.date) return -1;
+        return left.date.getTime() - right.date.getTime();
+      });
+
+      const careerStageMap: { [audience: string]: ICareerStage } = {};
+      learnings.forEach((learning) => {
+        learning.audience.forEach((audience) => {
+          const matchingStage = careerAudienceOrder.filter((stage) => stage.toLowerCase() === audience.toLowerCase())[0];
+          const stageName = matchingStage || audience;
+          if (!careerStageMap[stageName]) careerStageMap[stageName] = { name: stageName, courses: [] };
+          careerStageMap[stageName].courses.push(learning);
         });
       });
-      this.setState({ careerStages: Object.keys(stageMap).map((rank) => stageMap[rank]), careerLoading: false });
-    }).catch(() => this.setState({ careerLoading: false, careerError: true }));
-  };
-
-  private loadFeaturedLearning = (): void => {
-    this.loadList<ISharePointRow>(featuredLearningApi).then((rows) => {
-      const featuredItems = rows.slice().sort((left, right) => readSortNumber(left.FSlNo) - readSortNumber(right.FSlNo)).map((row, index) => {
-        const parsedDate = row.FeaturedLearningDate ? new Date(row.FeaturedLearningDate) : null;
-        return {
-          id: String(row.Id || row.FSlNo || index),
-          name: row.FeaturedLearningName || '',
-          link: readLink(row.FeaturedLearningLink),
-          date: parsedDate && !isNaN(parsedDate.getTime()) ? parsedDate : undefined,
-          category: row.FeaturedLearningCategory || '',
-          location: row.FeaturedLearningLocation || ''
-        };
-      }).filter((item) => item.name);
-      this.setState({ featuredItems, featuredLoading: false });
-    }).catch(() => this.setState({ featuredLoading: false, featuredError: true }));
+      const careerStages = Object.keys(careerStageMap).sort((left, right) => {
+        const leftIndex = careerAudienceOrder.indexOf(left);
+        const rightIndex = careerAudienceOrder.indexOf(right);
+        if (leftIndex === -1) return rightIndex === -1 ? left.localeCompare(right) : 1;
+        if (rightIndex === -1) return -1;
+        return leftIndex - rightIndex;
+      }).map((stage) => careerStageMap[stage]);
+      const featuredItems: IFeaturedLearning[] = learnings.map((learning) => ({ ...learning, name: learning.title }));
+      this.setState({
+        careerStages,
+        featuredItems,
+        careerLoading: false,
+        featuredLoading: false,
+        careerError: false,
+        featuredError: false,
+        activeStage: 0,
+        activeFeaturedPage: 0
+      });
+    }).catch(() => this.setState({
+      careerLoading: false,
+      featuredLoading: false,
+      careerError: true,
+      featuredError: true
+    }));
   };
 
   private selectStage = (activeStage: number): void => this.setState({ activeStage });
@@ -198,8 +250,10 @@ export default class HomePage extends React.Component<IHomePageProps, IHomePageS
   public render(): React.ReactElement<IHomePageProps> {
     const activeStage = this.state.careerStages[this.state.activeStage];
     const pageSize = 4;
-    const pageCount = Math.ceil(this.state.featuredItems.length / pageSize);
-    const featuredItems = this.state.featuredItems.slice(this.state.activeFeaturedPage * pageSize, (this.state.activeFeaturedPage + 1) * pageSize);
+    const todayKey = this.calendarDateKey(new Date());
+    const upcomingFeaturedItems = this.state.featuredItems.filter((item) => !item.date || this.calendarDateKey(item.date) >= todayKey);
+    const pageCount = Math.ceil(upcomingFeaturedItems.length / pageSize);
+    const featuredItems = upcomingFeaturedItems.slice(this.state.activeFeaturedPage * pageSize, (this.state.activeFeaturedPage + 1) * pageSize);
     const pageIndexes: number[] = [];
     for (let pageIndex = 0; pageIndex < pageCount; pageIndex++) pageIndexes.push(pageIndex);
     const learningByDate: { [date: string]: IFeaturedLearning[] } = {};
@@ -238,12 +292,30 @@ export default class HomePage extends React.Component<IHomePageProps, IHomePageS
 
         <section id="featured" className={css.featuredSection}><div className={css.sectionInner}>
           <div className={css.sectionHeader}><div className={css.sectionTitleBlock}><p className={css.eyebrow}>Don&apos;t miss out</p><h2>Featured Learning</h2><span className={css.colorBar} aria-hidden="true" /></div>{pageCount > 1 && <div className={css.carouselControls}><div className={css.pageDots} aria-label="Featured learning pages">{pageIndexes.map((index) => <button key={index} className={index === this.state.activeFeaturedPage ? css.activeDot : ''} aria-label={`Page ${index + 1}`} aria-current={index === this.state.activeFeaturedPage ? 'page' : undefined} onClick={() => this.selectFeaturedPage(index)} />)}</div><button className={css.carouselArrow} aria-label="Previous" onClick={() => this.selectFeaturedPage((this.state.activeFeaturedPage + pageCount - 1) % pageCount)}><Icon name="chevronLeft" /></button><button className={css.carouselArrow} aria-label="Next" onClick={() => this.selectFeaturedPage((this.state.activeFeaturedPage + 1) % pageCount)}><Icon name="chevronRight" /></button></div>}</div>
-          {this.state.featuredLoading ? <p className={css.dataMessage}>Loading featured learning...</p> : this.state.featuredError ? <p className={css.dataMessage}>Featured learning could not be loaded.</p> : featuredItems.length ? <div className={css.featuredGrid}>{featuredItems.map((item) => { const dateParts = formatFeaturedDate(item.date); return <article className={css.featuredCard} key={item.id}><div className={css.featuredMeta}><span className={css.dateBadge}><span>{dateParts.month}</span><strong>{dateParts.day}</strong></span>{item.category && <span className={css.category}>{item.category}</span>}</div><h3>{item.name}</h3>{item.location && <p className={css.location}><Icon name="pin" />{item.location}</p>}<div className={css.registerLine}>{item.link ? <a href={item.link} target="_blank" rel="noreferrer">View learning</a> : <span>Learning details</span>}<span className={css.registerArrow}><a href={item.link}><Icon name="arrowRight" /></a></span></div></article>; })}</div> : <p className={css.dataMessage}>No featured learning is available right now.</p>}
+          {this.state.featuredLoading ? <p className={css.dataMessage}>Loading featured learning...</p> : this.state.featuredError ? <p className={css.dataMessage}>Featured learning could not be loaded.</p> : featuredItems.length ? <div className={css.featuredGrid}>{featuredItems.map((item) => {
+            const dateParts = formatFeaturedDate(item.date);
+            const details = [item.mode, item.hours ? `${item.hours} hours` : '', item.facilitator, item.serviceLine, item.audience.join(', ')].filter((value) => value).join(' • ');
+            return <article className={css.featuredCard} key={item.id}>
+              <div className={css.featuredMeta}><span className={css.dateBadge}><span>{dateParts.month}</span><strong>{dateParts.day}</strong></span>{item.category && <span className={css.category}>{item.category}</span>}</div>
+              <h3>{item.name}</h3>
+              {item.description && <p className={css.location}>{item.description}</p>}
+              {details && <p className={css.learningMeta}>{details}</p>}
+              <div className={css.registerLine}>{item.link ? <a href={item.link} target="_blank" rel="noreferrer">View learning</a> : <span>Learning details</span>}{item.link && <span className={css.registerArrow}><a href={item.link} target="_blank" rel="noreferrer" aria-label={`Open ${item.name}`}><Icon name="arrowRight" /></a></span>}</div>
+            </article>;
+          })}</div> : <p className={css.dataMessage}>No featured learning is available right now.</p>}
         </div></section>
 
         <section id="stages" className={css.stagesSection}><div className={css.stagePattern} aria-hidden="true" /><div className={css.sectionInner}>
           <div className={css.sectionTitleBlock}><p className={css.eyebrow}>Grow at every level</p><h2>Learning by Career Stage</h2><span className={css.colorBar} aria-hidden="true" /></div>
-          {this.state.careerLoading ? <p className={css.stageDescription}>Loading career-stage learning...</p> : this.state.careerError ? <p className={css.stageDescription}>Career-stage learning could not be loaded.</p> : activeStage ? <><div className={css.stageTabs} role="group" aria-label="Career stage">{this.state.careerStages.map((stage, index) => <button type="button" key={stage.name} aria-pressed={this.state.activeStage === index} onClick={() => this.selectStage(index)}><span className={css.stageNumber}>{index + 1}</span>{stage.name}</button>)}</div><div className={css.courseGrid}>{activeStage.courses.map((course) => <article className={css.courseCard} key={course.id}><a className={css.courseLink} href={course.link || undefined} target={course.link ? '_blank' : undefined} rel={course.link ? 'noreferrer' : undefined}><div className={css.courseImageWrap}>{course.thumbnail ? <img src={course.thumbnail} alt={course.title} loading="lazy" /> : <span className={css.courseImageFallback} aria-hidden="true"><Icon name="file" /></span>}<span className={css.courseIcon}><Icon name="file" /></span></div><div className={css.courseContent}><h3>{course.title}</h3>{course.description && <p>{course.description}</p>}</div></a></article>)}</div></> : <p className={css.stageDescription}>No career-stage learning is available right now.</p>}
+          {this.state.careerLoading ? <p className={css.stageDescription}>Loading career-stage learning...</p> : this.state.careerError ? <p className={css.stageDescription}>Career-stage learning could not be loaded.</p> : activeStage ? <><div className={css.stageTabs} role="group" aria-label="Career stage">{this.state.careerStages.map((stage, index) => <button type="button" key={stage.name} aria-pressed={this.state.activeStage === index} onClick={() => this.selectStage(index)}><span className={css.stageNumber}>{index + 1}</span>{stage.name}</button>)}</div><div className={css.courseGrid}>{activeStage.courses.map((course) => {
+            const details = [course.category, course.serviceLine, course.mode, course.hours ? `${course.hours} hours` : '', course.facilitator].filter((value) => value).join(' • ');
+            return <article className={css.courseCard} key={course.id}>
+              <a className={css.courseLink} href={course.link || undefined} target={course.link ? '_blank' : undefined} rel={course.link ? 'noreferrer' : undefined}>
+                <div className={css.courseImageWrap}>{course.thumbnail ? <img src={course.thumbnail} alt={course.title} loading="lazy" /> : <span className={css.courseImageFallback} aria-hidden="true"><Icon name="file" /></span>}<span className={css.courseIcon}><Icon name="file" /></span></div>
+                <div className={css.courseContent}><h3>{course.title}</h3>{course.description && <p>{course.description}</p>}{details && <p className={css.courseMetadata}>{details}</p>}</div>
+              </a>
+            </article>;
+          })}</div></> : <p className={css.stageDescription}>No career-stage learning is available right now.</p>}
         </div></section>
 
         <footer id="contact" className={css.footer}><span className={css.footerColorBar} aria-hidden="true" /><div className={css.sectionInner}>
@@ -286,7 +358,7 @@ export default class HomePage extends React.Component<IHomePageProps, IHomePageS
                   <h3>{selectedCalendarItems.length} Learning{selectedCalendarItems.length > 1 ? 's' : ''}</h3>
                   <div className={css.calendarLearningList}>
                     {selectedCalendarItems.map((item) => <article key={item.id} className={css.calendarLearning}>
-                      <span className={css.calendarLearningMeta}>{item.category || 'Learning'}{item.location ? ` • ${item.location}` : ''}</span>
+                      <span className={css.calendarLearningMeta}>{[item.category, item.serviceLine, item.mode, item.hours ? `${item.hours} hours` : ''].filter((value) => value).join(' • ') || 'Learning'}</span>
                       <h4>{item.name}</h4>
                       {item.link ? <a href={item.link} target="_blank" rel="noreferrer">View learning <Icon name="arrowRight" /></a> : <span>Learning details</span>}
                     </article>)}
