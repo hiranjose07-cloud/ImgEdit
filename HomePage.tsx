@@ -21,12 +21,71 @@ interface ILearningCourse {
   category: string;
   serviceLine: string;
   audience: string[];
+  keywords: string[];
   date?: Date;
 }
 interface ICareerStage { name: string; courses: ILearningCourse[]; }
 interface IFeaturedLearning extends ILearningCourse { name: string; }
+interface IAnnouncement { label: string; learning: ILearningCourse; }
 
 const careerAudienceOrder = ['Associate', 'Senior Associate', 'Supervising Associate', 'Assistant Director', 'Associate Director'];
+const announcements: IAnnouncement[] = [
+  {
+    label: 'New learning',
+    learning: {
+      id: 'announcement-ai-digital',
+      title: 'New AI & Digital Learning',
+      description: 'Explore learning opportunities to build your AI and digital capabilities.',
+      thumbnail: '',
+      link: '',
+      mode: 'To be announced',
+      hours: 'To be announced',
+      facilitator: 'To be announced',
+      category: 'AI & Digital',
+      serviceLine: 'All Service Lines',
+      audience: ['All colleagues'],
+      keywords: []
+    }
+  },
+  {
+    label: 'Upcoming event',
+    learning: {
+      id: 'announcement-leadership',
+      title: 'Upcoming Leadership Learning',
+      description: 'Discover upcoming leadership and milestone learning opportunities.',
+      thumbnail: '',
+      link: '',
+      mode: 'To be announced',
+      hours: 'To be announced',
+      facilitator: 'To be announced',
+      category: 'Leadership / Milestone',
+      serviceLine: 'All Service Lines',
+      audience: ['Assistant Director', 'Associate Director'],
+      keywords: []
+    }
+  }
+];
+const calendarCategoryColors: { [category: string]: string } = {
+  'Core / Onboarding': '#c981b2',
+  'Counselor Excellence': '#ff9a91',
+  'Growth Mindset / Adaptability': '#ffb46a',
+  'Leadership / Milestone': '#8ce8ad',
+  'Communication Excellence': '#93f0e6',
+  'Client & Industries': '#87d3f2',
+  'DIW / Wellbeing': '#9c82d4',
+  'AI & Digital': '#ffe600'
+};
+const calendarCategoryPalette = ['#c981b2', '#ff9a91', '#ffb46a', '#8ce8ad', '#93f0e6', '#87d3f2', '#9c82d4', '#ffe600'];
+
+function getLearningCategoryColor(category: string): string {
+  if (category && calendarCategoryColors[category]) return calendarCategoryColors[category];
+  if (!category) return calendarCategoryPalette[0];
+  let hash = 0;
+  for (let index = 0; index < category.length; index += 1) {
+    hash = ((hash << 5) - hash) + category.charCodeAt(index);
+  }
+  return calendarCategoryPalette[Math.abs(hash) % calendarCategoryPalette.length];
+}
 
 function readListItems<T>(payload: IListResponse<T>): T[] {
   return payload.value || (payload.d && payload.d.results) || [];
@@ -54,6 +113,23 @@ function readChoiceValues(value: unknown): string[] {
   }
   const text = readText(value);
   return text ? [text] : [];
+}
+
+function matchesLearningSearch(learning: ILearningCourse, query: string): boolean {
+  const searchTerms = query.toLowerCase().trim().split(/\s+/).filter((term) => term);
+  if (!searchTerms.length) return true;
+  const searchableText = [
+    learning.title,
+    learning.mode,
+    learning.hours,
+    learning.facilitator,
+    learning.category,
+    learning.serviceLine,
+    learning.audience.join(' '),
+    learning.description,
+    learning.keywords.join(' ')
+  ].join(' ').toLowerCase();
+  return searchTerms.every((term) => searchableText.indexOf(term) !== -1);
 }
 
 function readLink(value: unknown): string {
@@ -117,6 +193,8 @@ function Brand(): React.ReactElement {
 interface IHomePageState {
   activeStage: number;
   activeFeaturedPage: number;
+  activeAnnouncementIndex: number;
+  learningSearch: string;
   careerStages: ICareerStage[];
   featuredItems: IFeaturedLearning[];
   careerLoading: boolean;
@@ -126,6 +204,7 @@ interface IHomePageState {
   calendarOpen: boolean;
   calendarMonth: Date;
   selectedCalendarDate: string;
+  selectedLearning: ILearningCourse | undefined;
 }
 
 export default class HomePage extends React.Component<IHomePageProps, IHomePageState> {
@@ -134,6 +213,8 @@ export default class HomePage extends React.Component<IHomePageProps, IHomePageS
     this.state = {
       activeStage: 0,
       activeFeaturedPage: 0,
+      activeAnnouncementIndex: 0,
+      learningSearch: '',
       careerStages: [],
       featuredItems: [],
       careerLoading: true,
@@ -142,7 +223,8 @@ export default class HomePage extends React.Component<IHomePageProps, IHomePageS
       featuredError: false,
       calendarOpen: false,
       calendarMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-      selectedCalendarDate: ''
+      selectedCalendarDate: '',
+      selectedLearning: undefined
     };
   }
 
@@ -178,6 +260,7 @@ export default class HomePage extends React.Component<IHomePageProps, IHomePageS
           category: readText(readField(row, 'Category')),
           serviceLine: readText(readField(row, 'ServiceLine')),
           audience: readChoiceValues(audienceValue),
+          keywords: readChoiceValues(readField(row, 'Keywords')),
           date: parsedDate && !isNaN(parsedDate.getTime()) ? parsedDate : undefined
         };
       }).filter((item) => item.title);
@@ -224,6 +307,22 @@ export default class HomePage extends React.Component<IHomePageProps, IHomePageS
 
   private selectStage = (activeStage: number): void => this.setState({ activeStage });
   private selectFeaturedPage = (activeFeaturedPage: number): void => this.setState({ activeFeaturedPage });
+  private updateLearningSearch = (event: React.ChangeEvent<HTMLInputElement>): void => this.setState({
+    learningSearch: event.currentTarget.value,
+    activeFeaturedPage: 0
+  });
+  private selectAnnouncement = (offset: number): void => {
+    const activeAnnouncementIndex = (this.state.activeAnnouncementIndex + announcements.length + offset) % announcements.length;
+    this.setState({ activeAnnouncementIndex });
+  };
+  private openLearningDetails = (learning: ILearningCourse): void => this.setState({ selectedLearning: learning });
+  private closeLearningDetails = (): void => this.setState({ selectedLearning: undefined });
+  private handleLearningCardKeyDown = (event: React.KeyboardEvent<HTMLElement>, learning: ILearningCourse): void => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      this.openLearningDetails(learning);
+    }
+  };
   private openCalendar = (): void => {
     const datedItems = this.state.featuredItems.filter((item) => item.date);
     const nextMonth = datedItems.length
@@ -250,10 +349,15 @@ export default class HomePage extends React.Component<IHomePageProps, IHomePageS
   public render(): React.ReactElement<IHomePageProps> {
     const activeStage = this.state.careerStages[this.state.activeStage];
     const pageSize = 4;
+    const announcement = announcements[this.state.activeAnnouncementIndex];
     const todayKey = this.calendarDateKey(new Date());
     const upcomingFeaturedItems = this.state.featuredItems.filter((item) => !item.date || this.calendarDateKey(item.date) >= todayKey);
-    const pageCount = Math.ceil(upcomingFeaturedItems.length / pageSize);
-    const featuredItems = upcomingFeaturedItems.slice(this.state.activeFeaturedPage * pageSize, (this.state.activeFeaturedPage + 1) * pageSize);
+    const matchingFeaturedItems = upcomingFeaturedItems.filter((item) => matchesLearningSearch(item, this.state.learningSearch));
+    const matchingCareerCourses = activeStage
+      ? activeStage.courses.filter((course) => matchesLearningSearch(course, this.state.learningSearch))
+      : [];
+    const pageCount = Math.ceil(matchingFeaturedItems.length / pageSize);
+    const featuredItems = matchingFeaturedItems.slice(this.state.activeFeaturedPage * pageSize, (this.state.activeFeaturedPage + 1) * pageSize);
     const pageIndexes: number[] = [];
     for (let pageIndex = 0; pageIndex < pageCount; pageIndex++) pageIndexes.push(pageIndex);
     const learningByDate: { [date: string]: IFeaturedLearning[] } = {};
@@ -290,32 +394,70 @@ export default class HomePage extends React.Component<IHomePageProps, IHomePageS
           </div>
         </section>
 
+        <section className={css.announcementSection} aria-labelledby="announcements-title">
+          <div className={css.announcementInner}>
+            <div className={css.announcementHeading}>
+              <div><p className={css.eyebrow}>Latest and upcoming</p><h2 id="announcements-title">Announcements</h2></div>
+              <div className={css.announcementControls}>
+                <span>{this.state.activeAnnouncementIndex + 1} / {announcements.length}</span>
+                <button type="button" className={css.carouselArrow} aria-label="Previous announcement" onClick={() => this.selectAnnouncement(-1)}><Icon name="chevronLeft" /></button>
+                <button type="button" className={css.carouselArrow} aria-label="Next announcement" onClick={() => this.selectAnnouncement(1)}><Icon name="chevronRight" /></button>
+              </div>
+            </div>
+            <article className={css.announcementSlide} style={{ borderLeftColor: getLearningCategoryColor(announcement.learning.category) }} aria-live="polite">
+              <div className={css.announcementCopy}>
+                <span className={css.announcementLabel}>{announcement.label}</span>
+                <h3>{announcement.learning.title}</h3>
+                <p>{announcement.learning.description}</p>
+              </div>
+              <dl className={css.announcementDetails}>
+                <div><dt>Audience</dt><dd>{announcement.learning.audience.join(', ')}</dd></div>
+                <div><dt>Category</dt><dd>{announcement.learning.category}</dd></div>
+                <div><dt>Service Line</dt><dd>{announcement.learning.serviceLine}</dd></div>
+              </dl>
+              <button type="button" className={css.announcementMore} onClick={() => this.openLearningDetails(announcement.learning)}>View more and register <Icon name="arrowRight" /></button>
+            </article>
+          </div>
+        </section>
+
+        <section className={css.learningSearchSection} aria-label="Search learning">
+          <div className={css.learningSearchInner}>
+            <label htmlFor="learning-search">Search Featured and Career Learning</label>
+            <input id="learning-search" type="search" value={this.state.learningSearch} onChange={this.updateLearningSearch} placeholder="Search title, mode, category, service line, audience, keywords..." />
+          </div>
+        </section>
+
         <section id="featured" className={css.featuredSection}><div className={css.sectionInner}>
           <div className={css.sectionHeader}><div className={css.sectionTitleBlock}><p className={css.eyebrow}>Don&apos;t miss out</p><h2>Featured Learning</h2><span className={css.colorBar} aria-hidden="true" /></div>{pageCount > 1 && <div className={css.carouselControls}><div className={css.pageDots} aria-label="Featured learning pages">{pageIndexes.map((index) => <button key={index} className={index === this.state.activeFeaturedPage ? css.activeDot : ''} aria-label={`Page ${index + 1}`} aria-current={index === this.state.activeFeaturedPage ? 'page' : undefined} onClick={() => this.selectFeaturedPage(index)} />)}</div><button className={css.carouselArrow} aria-label="Previous" onClick={() => this.selectFeaturedPage((this.state.activeFeaturedPage + pageCount - 1) % pageCount)}><Icon name="chevronLeft" /></button><button className={css.carouselArrow} aria-label="Next" onClick={() => this.selectFeaturedPage((this.state.activeFeaturedPage + 1) % pageCount)}><Icon name="chevronRight" /></button></div>}</div>
           {this.state.featuredLoading ? <p className={css.dataMessage}>Loading featured learning...</p> : this.state.featuredError ? <p className={css.dataMessage}>Featured learning could not be loaded.</p> : featuredItems.length ? <div className={css.featuredGrid}>{featuredItems.map((item) => {
             const dateParts = formatFeaturedDate(item.date);
-            const details = [item.mode, item.hours ? `${item.hours} hours` : '', item.facilitator, item.serviceLine, item.audience.join(', ')].filter((value) => value).join(' • ');
-            return <article className={css.featuredCard} key={item.id}>
+            const details = [item.mode, item.hours ? `${item.hours} hours` : '', item.facilitator].filter((value) => value).join(' • ');
+            return <article className={css.featuredCard} key={item.id} style={{ borderColor: getLearningCategoryColor(item.category) }} role="button" tabIndex={0} onClick={() => this.openLearningDetails(item)} onKeyDown={(event) => this.handleLearningCardKeyDown(event, item)} aria-label={`View details for ${item.title}`}>
               <div className={css.featuredMeta}><span className={css.dateBadge}><span>{dateParts.month}</span><strong>{dateParts.day}</strong></span>{item.category && <span className={css.category}>{item.category}</span>}</div>
               <h3>{item.name}</h3>
               {item.description && <p className={css.location}>{item.description}</p>}
               {details && <p className={css.learningMeta}>{details}</p>}
-              <div className={css.registerLine}>{item.link ? <a href={item.link} target="_blank" rel="noreferrer">View learning</a> : <span>Learning details</span>}{item.link && <span className={css.registerArrow}><a href={item.link} target="_blank" rel="noreferrer" aria-label={`Open ${item.name}`}><Icon name="arrowRight" /></a></span>}</div>
+              <dl className={css.featuredLearningDetails}>
+                {item.serviceLine && <div><dt>Service Line</dt><dd>{item.serviceLine}</dd></div>}
+                {item.category && <div><dt>Category</dt><dd>{item.category}</dd></div>}
+                {item.audience.length > 0 && <div><dt>Audience</dt><dd>{item.audience.join(', ')}</dd></div>}
+              </dl>
+              <span className={css.registerLine}>View details <span className={css.registerArrow}><Icon name="arrowRight" /></span></span>
             </article>;
-          })}</div> : <p className={css.dataMessage}>No featured learning is available right now.</p>}
+          })}</div> : <p className={css.dataMessage}>{this.state.learningSearch ? 'No featured learning matches your search.' : 'No featured learning is available right now.'}</p>}
         </div></section>
 
         <section id="stages" className={css.stagesSection}><div className={css.stagePattern} aria-hidden="true" /><div className={css.sectionInner}>
           <div className={css.sectionTitleBlock}><p className={css.eyebrow}>Grow at every level</p><h2>Learning by Career Stage</h2><span className={css.colorBar} aria-hidden="true" /></div>
-          {this.state.careerLoading ? <p className={css.stageDescription}>Loading career-stage learning...</p> : this.state.careerError ? <p className={css.stageDescription}>Career-stage learning could not be loaded.</p> : activeStage ? <><div className={css.stageTabs} role="group" aria-label="Career stage">{this.state.careerStages.map((stage, index) => <button type="button" key={stage.name} aria-pressed={this.state.activeStage === index} onClick={() => this.selectStage(index)}><span className={css.stageNumber}>{index + 1}</span>{stage.name}</button>)}</div><div className={css.courseGrid}>{activeStage.courses.map((course) => {
+          {this.state.careerLoading ? <p className={css.stageDescription}>Loading career-stage learning...</p> : this.state.careerError ? <p className={css.stageDescription}>Career-stage learning could not be loaded.</p> : activeStage ? <><div className={css.stageTabs} role="group" aria-label="Career stage">{this.state.careerStages.map((stage, index) => <button type="button" key={stage.name} aria-pressed={this.state.activeStage === index} onClick={() => this.selectStage(index)}><span className={css.stageNumber}>{index + 1}</span>{stage.name}</button>)}</div>{matchingCareerCourses.length ? <div className={css.courseGrid}>{matchingCareerCourses.map((course) => {
             const details = [course.category, course.serviceLine, course.mode, course.hours ? `${course.hours} hours` : '', course.facilitator].filter((value) => value).join(' • ');
-            return <article className={css.courseCard} key={course.id}>
-              <a className={css.courseLink} href={course.link || undefined} target={course.link ? '_blank' : undefined} rel={course.link ? 'noreferrer' : undefined}>
+            return <article className={css.courseCard} key={course.id} role="button" tabIndex={0} onClick={() => this.openLearningDetails(course)} onKeyDown={(event) => this.handleLearningCardKeyDown(event, course)} aria-label={`View details for ${course.title}`}>
+              <div className={css.courseLink}>
                 <div className={css.courseImageWrap}>{course.thumbnail ? <img src={course.thumbnail} alt={course.title} loading="lazy" /> : <span className={css.courseImageFallback} aria-hidden="true"><Icon name="file" /></span>}<span className={css.courseIcon}><Icon name="file" /></span></div>
                 <div className={css.courseContent}><h3>{course.title}</h3>{course.description && <p>{course.description}</p>}{details && <p className={css.courseMetadata}>{details}</p>}</div>
-              </a>
+              </div>
             </article>;
-          })}</div></> : <p className={css.stageDescription}>No career-stage learning is available right now.</p>}
+          })}</div> : <p className={css.stageDescription}>{this.state.learningSearch ? 'No career-stage learning matches your search.' : 'No learning is available for this career stage.'}</p>}</> : <p className={css.stageDescription}>No career-stage learning is available right now.</p>}
         </div></section>
 
         <footer id="contact" className={css.footer}><span className={css.footerColorBar} aria-hidden="true" /><div className={css.sectionInner}>
@@ -357,10 +499,18 @@ export default class HomePage extends React.Component<IHomePageProps, IHomePageS
                   <p className={css.calendarDetailsDate}>{new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(`${this.state.selectedCalendarDate}T12:00:00`).getTime())}</p>
                   <h3>{selectedCalendarItems.length} Learning{selectedCalendarItems.length > 1 ? 's' : ''}</h3>
                   <div className={css.calendarLearningList}>
-                    {selectedCalendarItems.map((item) => <article key={item.id} className={css.calendarLearning}>
-                      <span className={css.calendarLearningMeta}>{[item.category, item.serviceLine, item.mode, item.hours ? `${item.hours} hours` : ''].filter((value) => value).join(' • ') || 'Learning'}</span>
+                    {selectedCalendarItems.map((item) => <article key={item.id} className={css.calendarLearning} style={{ borderColor: getLearningCategoryColor(item.category) }}>
                       <h4>{item.name}</h4>
-                      {item.link ? <a href={item.link} target="_blank" rel="noreferrer">View learning <Icon name="arrowRight" /></a> : <span>Learning details</span>}
+                      <dl className={css.calendarLearningDetails}>
+                        {item.mode && <div><dt>Learning Mode</dt><dd>{item.mode}</dd></div>}
+                        {item.hours && <div><dt>Learning Hours</dt><dd>{item.hours} hours</dd></div>}
+                        {item.serviceLine && <div><dt>Service Line</dt><dd>{item.serviceLine}</dd></div>}
+                        {item.category && <div><dt>Category</dt><dd>{item.category}</dd></div>}
+                        {item.audience.length > 0 && <div><dt>Audience</dt><dd>{item.audience.join(', ')}</dd></div>}
+                      </dl>
+                      {item.link
+                        ? <a className={css.calendarLearningLink} href={item.link} target="_blank" rel="noreferrer">More Info and Register <Icon name="arrowRight" /></a>
+                        : <span className={css.calendarLearningLink}>More Info and Register unavailable</span>}
                     </article>)}
                   </div>
                 </> : <>
@@ -370,6 +520,26 @@ export default class HomePage extends React.Component<IHomePageProps, IHomePageS
                 </>}
               </aside>
             </div>
+          </section>
+        </div>}
+        {this.state.selectedLearning && <div className={css.learningModalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) this.closeLearningDetails(); }}>
+          <section className={css.learningModal} role="dialog" aria-modal="true" aria-labelledby="learning-details-title" onKeyDown={(event) => { if (event.key === 'Escape') this.closeLearningDetails(); }}>
+            <header className={css.learningModalHeader}>
+              <div><p className={css.calendarEyebrow}>Learning details</p><h2 id="learning-details-title">{this.state.selectedLearning.title}</h2></div>
+              <button type="button" className={css.calendarClose} aria-label="Close learning details" onClick={this.closeLearningDetails}>×</button>
+            </header>
+            <dl className={css.learningModalDetails}>
+              <div><dt>Learning Mode</dt><dd>{this.state.selectedLearning.mode || 'Not specified'}</dd></div>
+              <div><dt>Learning Hours</dt><dd>{this.state.selectedLearning.hours ? `${this.state.selectedLearning.hours} hours` : 'Not specified'}</dd></div>
+              <div><dt>Facilitator</dt><dd>{this.state.selectedLearning.facilitator || 'Not specified'}</dd></div>
+              <div><dt>Category</dt><dd>{this.state.selectedLearning.category || 'Not specified'}</dd></div>
+              <div><dt>Service Line</dt><dd>{this.state.selectedLearning.serviceLine || 'Not specified'}</dd></div>
+              <div><dt>Audience</dt><dd>{this.state.selectedLearning.audience.join(', ') || 'Not specified'}</dd></div>
+              <div className={css.learningModalBrief}><dt>Course Brief</dt><dd>{this.state.selectedLearning.description || 'Not specified'}</dd></div>
+            </dl>
+            {this.state.selectedLearning.link
+              ? <a className={css.learningModalRegister} href={this.state.selectedLearning.link} target="_blank" rel="noreferrer">More info and register <Icon name="arrowRight" /></a>
+              : <p className={css.learningModalUnavailable}>Registration link is not available.</p>}
           </section>
         </div>}
       </main>
